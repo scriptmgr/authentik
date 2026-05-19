@@ -1,16 +1,43 @@
-#!/bin/sh
+#!/usr/bin/env sh
+# shellcheck shell=sh
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+##@Version           :  202605191512-git
+# @@Author           :  Jason Hempstead
+# @@Contact          :  git-admin@casjaysdev.pro
+# @@License          :  MIT or LICENSE.md
+# @@ReadME           :  install.sh --help
+# @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
+# @@Created          :  Tuesday, May 19, 2026 15:14 EDT
+# @@File             :  install.sh
+# @@Description      :  Self-contained idempotent Authentik installer: Docker Compose stack behind host Nginx
+# @@Changelog        :  Compliance pass: standard header, __ functions, set -eu, Redis service, NO_COLOR, grep --
+# @@TODO             :  None
+# @@Other            :
+# @@Resource         :  https://goauthentik.io/docs/installation/docker-compose
+# @@Terminal App     :  yes
+# @@sudo/root        :  yes
+# @@Template         :  shell/sh
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# shellcheck disable=SC1001,SC1003,SC1090,SC2001,SC2003,SC2016,SC2031,SC2034,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+VERSION="YYYYMMDDHHMM-git"
+APPNAME="${0##*/}"
+RUN_USER="${USER:-root}"
+SET_UID="$(id -u)"
+SCRIPT_SRC_DIR="$(dirname -- "$0")"
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+COLOR_RED="$(printf '\033[0;31m')"
+COLOR_GREEN="$(printf '\033[0;32m')"
+COLOR_YELLOW="$(printf '\033[1;33m')"
+COLOR_RESET="$(printf '\033[0m')"
 
-# Authentik Server Installation Script - Distro Agnostic
-# Configures Authentik in Docker Compose behind host Nginx
-# POSIX compliant
-
-set -e
-
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
+if [ -n "${NO_COLOR:-}" ]; then
+    COLOR_RED=""
+    COLOR_GREEN=""
+    COLOR_YELLOW=""
+    COLOR_RESET=""
+fi
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 AUTHENTIK_DIR="/opt/authentik"
 AUTHENTIK_ENV_DIR="/etc/authentik"
 AUTHENTIK_STATE_FILE="$AUTHENTIK_ENV_DIR/install.conf"
@@ -21,43 +48,98 @@ AUTHENTIK_BOOTSTRAP_MARKER="$AUTHENTIK_ENV_DIR/bootstrap-complete"
 AUTHENTIK_BLUEPRINT_DIR="$AUTHENTIK_DIR/blueprints"
 AUTHENTIK_DEFAULT_ORG_BLUEPRINT="$AUTHENTIK_BLUEPRINT_DIR/scriptmgr-default-org.yaml"
 AUTHENTIK_ACME_DIR="$AUTHENTIK_DIR/acme"
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# Config globals — all initialized to empty; sourced state file or initialize_defaults fills them in
+HOSTNAME="${HOSTNAME:-}"
+DOMAIN="${DOMAIN:-}"
+AUTHENTIK_PORT="${AUTHENTIK_PORT:-}"
+NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-}"
+NGINX_HTTPS_PORT="${NGINX_HTTPS_PORT:-}"
+CERT_PATH="${CERT_PATH:-}"
+KEY_PATH="${KEY_PATH:-}"
+USE_LETSENCRYPT="${USE_LETSENCRYPT:-false}"
+USE_SELFSIGNED="${USE_SELFSIGNED:-false}"
+NGINX_CONF="${NGINX_CONF:-}"
+USE_SITES_STYLE="${USE_SITES_STYLE:-false}"
+NGINX_ENABLE_DIR="${NGINX_ENABLE_DIR:-}"
+PG_DB="${PG_DB:-}"
+PG_USER="${PG_USER:-}"
+PG_PASS="${PG_PASS:-}"
+AUTHENTIK_SECRET_KEY="${AUTHENTIK_SECRET_KEY:-}"
+AUTHENTIK_IMAGE="${AUTHENTIK_IMAGE:-}"
+AUTHENTIK_TAG="${AUTHENTIK_TAG:-}"
+AUTHENTIK_DEFAULT_ORG_NAME="${AUTHENTIK_DEFAULT_ORG_NAME:-}"
+AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS="${AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS:-}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
+DISTRO="${DISTRO:-}"
+DISTRO_FAMILY="${DISTRO_FAMILY:-}"
+OS_VERSION_ID="${OS_VERSION_ID:-}"
+OS_VERSION_CODENAME="${OS_VERSION_CODENAME:-}"
+INSTALL_DEBUG="${INSTALL_DEBUG:-0}"
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+set -eu
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-log() {
-    echo "${GREEN}[$(date +'%Y-%m-%d %H:%M:%S')] $1${NC}"
+__help() {
+    printf 'Usage: %s [OPTIONS]\n\n' "$APPNAME"
+    printf 'Self-contained idempotent installer for Authentik (Docker Compose + host Nginx).\n\n'
+    printf 'Options:\n'
+    printf '  -h, --help       Show this help and exit\n'
+    printf '  -v, --version    Show version and exit\n'
+    printf '      --debug      Enable debug output (set -x)\n'
+    printf '      --no-color   Disable color output\n'
+    printf '\nEnvironment overrides (checked before auto-detection):\n'
+    printf '  HOSTNAME                          Hostname for Nginx and Authentik\n'
+    printf '  DOMAIN                            Domain name\n'
+    printf '  AUTHENTIK_DEFAULT_ORG_NAME        Default org group name (default: SSO)\n'
+    printf '  AUTHENTIK_TAG                     Authentik image tag (default: 2026.2.2)\n'
+    printf '  NO_COLOR                          Disable color output\n'
+    printf '\nInstall paths:\n'
+    printf '  Compose stack:   %s\n' "$AUTHENTIK_DIR"
+    printf '  Persistent state:%s\n' "$AUTHENTIK_ENV_DIR"
 }
 
-warn() {
-    echo "${YELLOW}[WARN] $1${NC}"
+__version() {
+    printf '%s version %s\n' "$APPNAME" "$VERSION"
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+
+__log() {
+    printf '%s[%s] %s%s\n' "$COLOR_GREEN" "$(date +'%Y-%m-%d %H:%M:%S')" "$1" "$COLOR_RESET"
 }
 
-error() {
-    echo "${RED}[ERROR] $1${NC}"
+__warn() {
+    printf '%s[WARN] %s%s\n' "$COLOR_YELLOW" "$1" "$COLOR_RESET"
+}
+
+__error() {
+    printf '%s[ERROR] %s%s\n' "$COLOR_RED" "$1" "$COLOR_RESET" >&2
     exit 1
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-check_root() {
+__check_root() {
     if [ "$(id -u)" -ne 0 ]; then
-        error "This script must be run as root"
+        __error "This script must be run as root"
     fi
 }
 
-can_use_systemctl() {
+__can_use_systemctl() {
     if ! command -v systemctl >/dev/null 2>&1; then
         return 1
     fi
-
     systemctl list-unit-files >/dev/null 2>&1
 }
 
-detect_distro() {
+__detect_distro() {
     if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        DISTRO="$ID"
-        DISTRO_FAMILY="$ID_LIKE"
+        DISTRO="$(grep -- '^ID=' /etc/os-release | cut -d= -f2- | tr -d '"')"
+        DISTRO_FAMILY="$(grep -- '^ID_LIKE=' /etc/os-release | cut -d= -f2- | tr -d '"')"
+        OS_VERSION_ID="$(grep -- '^VERSION_ID=' /etc/os-release | cut -d= -f2- | tr -d '"')"
+        OS_VERSION_CODENAME="$(grep -- '^VERSION_CODENAME=' /etc/os-release | cut -d= -f2- | tr -d '"')"
         if [ -z "$DISTRO_FAMILY" ]; then
-            DISTRO_FAMILY="$ID"
+            DISTRO_FAMILY="$DISTRO"
         fi
-        VERSION="$VERSION_ID"
     elif [ -f /etc/redhat-release ]; then
         DISTRO="rhel"
         DISTRO_FAMILY="rhel fedora"
@@ -65,41 +147,44 @@ detect_distro() {
         DISTRO="debian"
         DISTRO_FAMILY="debian"
     else
-        error "Cannot detect distribution"
+        __error "Cannot detect distribution"
     fi
 
-    log "Detected distribution: $DISTRO (family: $DISTRO_FAMILY)"
+    __log "Detected distribution: $DISTRO (family: $DISTRO_FAMILY)"
 }
 
-check_requirements() {
-    log "Checking system requirements..."
+__check_requirements() {
+    __log "Checking system requirements..."
 
-    MEM_KB=$(grep MemTotal /proc/meminfo | awk '{print $2}')
+    MEM_KB="$(awk '/MemTotal/ {print $2; exit}' /proc/meminfo)"
     MEM_GB=$((MEM_KB / 1024 / 1024))
     if [ "$MEM_GB" -lt 2 ]; then
-        warn "System has less than 2GB RAM ($MEM_GB GB). Authentik may not perform well."
+        __warn "System has less than 2GB RAM (${MEM_GB}GB). Authentik may not perform well."
     fi
 
-    DISK_AVAIL=$(df / | tail -1 | awk '{print $4}')
+    DISK_AVAIL="$(df / | awk 'NR==2{print $4}')"
     DISK_GB=$((DISK_AVAIL / 1024 / 1024))
     if [ "$DISK_GB" -lt 10 ]; then
-        warn "Less than 10GB disk space available ($DISK_GB GB). Consider freeing up space."
+        __warn "Less than 10GB disk space available (${DISK_GB}GB). Consider freeing up space."
     fi
 
-    log "System requirements check completed"
+    __log "System requirements check completed"
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-load_install_state() {
+__load_install_state() {
     if [ -f "$AUTHENTIK_STATE_FILE" ]; then
         . "$AUTHENTIK_STATE_FILE"
     fi
 }
 
-load_compose_env() {
+__load_compose_env() {
     EXTERNAL_AUTHENTIK_DEFAULT_ORG_NAME_SET=false
+    EXTERNAL_AUTHENTIK_DEFAULT_ORG_NAME=""
+
     if [ "${AUTHENTIK_DEFAULT_ORG_NAME+x}" = x ]; then
         EXTERNAL_AUTHENTIK_DEFAULT_ORG_NAME_SET=true
-        EXTERNAL_AUTHENTIK_DEFAULT_ORG_NAME=$AUTHENTIK_DEFAULT_ORG_NAME
+        EXTERNAL_AUTHENTIK_DEFAULT_ORG_NAME="$AUTHENTIK_DEFAULT_ORG_NAME"
     fi
 
     if [ -f "$AUTHENTIK_ENV_FILE" ]; then
@@ -107,116 +192,126 @@ load_compose_env() {
     fi
 
     if [ "$EXTERNAL_AUTHENTIK_DEFAULT_ORG_NAME_SET" = true ]; then
-        AUTHENTIK_DEFAULT_ORG_NAME=$EXTERNAL_AUTHENTIK_DEFAULT_ORG_NAME
+        AUTHENTIK_DEFAULT_ORG_NAME="$EXTERNAL_AUTHENTIK_DEFAULT_ORG_NAME"
     fi
 }
 
-quote_persisted_value() {
+__quote_persisted_value() {
     printf "'%s'" "$(printf "%s" "$1" | sed "s/'/'\\\\''/g")"
 }
 
-write_persisted_var() {
-    FILE_PATH=$1
-    VAR_NAME=$2
-    VAR_VALUE=$3
+__write_persisted_var() {
+    FILE_PATH="$1"
+    VAR_NAME="$2"
+    VAR_VALUE="$3"
 
-    printf "%s=%s\n" "$VAR_NAME" "$(quote_persisted_value "$VAR_VALUE")" >> "$FILE_PATH"
+    printf "%s=%s\n" "$VAR_NAME" "$(__quote_persisted_value "$VAR_VALUE")" >> "$FILE_PATH"
 }
 
-persist_install_state() {
+__persist_install_state() {
     mkdir -p "$AUTHENTIK_ENV_DIR"
 
     : > "$AUTHENTIK_STATE_FILE"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "HOSTNAME" "$HOSTNAME"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "DOMAIN" "$DOMAIN"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_PORT" "$AUTHENTIK_PORT"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_HTTP_PORT" "$NGINX_HTTP_PORT"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_HTTPS_PORT" "$NGINX_HTTPS_PORT"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "CERT_PATH" "$CERT_PATH"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "KEY_PATH" "$KEY_PATH"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "USE_LETSENCRYPT" "$USE_LETSENCRYPT"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "USE_SELFSIGNED" "$USE_SELFSIGNED"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_CONF" "$NGINX_CONF"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "USE_SITES_STYLE" "$USE_SITES_STYLE"
-    write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_ENABLE_DIR" "$NGINX_ENABLE_DIR"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "HOSTNAME" "$HOSTNAME"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "DOMAIN" "$DOMAIN"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_PORT" "$AUTHENTIK_PORT"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_HTTP_PORT" "$NGINX_HTTP_PORT"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_HTTPS_PORT" "$NGINX_HTTPS_PORT"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "CERT_PATH" "$CERT_PATH"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "KEY_PATH" "$KEY_PATH"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "USE_LETSENCRYPT" "$USE_LETSENCRYPT"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "USE_SELFSIGNED" "$USE_SELFSIGNED"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_CONF" "$NGINX_CONF"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "USE_SITES_STYLE" "$USE_SITES_STYLE"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_ENABLE_DIR" "$NGINX_ENABLE_DIR"
 
     chmod 600 "$AUTHENTIK_STATE_FILE"
 }
 
-persist_compose_env() {
+__persist_compose_env() {
     mkdir -p "$AUTHENTIK_DIR"
 
     : > "$AUTHENTIK_ENV_FILE"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_DB" "$PG_DB"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_USER" "$PG_USER"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_PASS" "$PG_PASS"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_SECRET_KEY" "$AUTHENTIK_SECRET_KEY"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_IMAGE" "$AUTHENTIK_IMAGE"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_TAG" "$AUTHENTIK_TAG"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_ERROR_REPORTING__ENABLED" "false"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DISABLE_UPDATE_CHECK" "true"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DISABLE_STARTUP_ANALYTICS" "true"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__HOST" "localhost"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__PORT" "25"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_TLS" "false"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_SSL" "false"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__FROM" "authentik@$DOMAIN"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__HTTP" "0.0.0.0:9000"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS" "$AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_EMAIL" "admin@$DOMAIN"
-    write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DEFAULT_ORG_NAME" "$AUTHENTIK_DEFAULT_ORG_NAME"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_DB" "$PG_DB"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_USER" "$PG_USER"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_PASS" "$PG_PASS"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_SECRET_KEY" "$AUTHENTIK_SECRET_KEY"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_IMAGE" "$AUTHENTIK_IMAGE"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_TAG" "$AUTHENTIK_TAG"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_ERROR_REPORTING__ENABLED" "false"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DISABLE_UPDATE_CHECK" "true"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DISABLE_STARTUP_ANALYTICS" "true"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__HOST" "localhost"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__PORT" "25"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_TLS" "false"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_SSL" "false"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__FROM" "authentik@$DOMAIN"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__HTTP" "0.0.0.0:9000"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS" "$AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_EMAIL" "admin@$DOMAIN"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DEFAULT_ORG_NAME" "$AUTHENTIK_DEFAULT_ORG_NAME"
 
     if [ ! -f "$AUTHENTIK_BOOTSTRAP_MARKER" ]; then
-        write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_PASSWORD" "$ADMIN_PASSWORD"
+        __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_PASSWORD" "$ADMIN_PASSWORD"
     fi
 
     chmod 600 "$AUTHENTIK_ENV_FILE"
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-detect_domain() {
+__detect_domain() {
     if [ -n "$HOSTNAME" ] && [ -n "$DOMAIN" ]; then
-        log "Using saved hostname: $HOSTNAME"
-        log "Using saved domain: $DOMAIN"
+        __log "Using saved hostname: $HOSTNAME"
+        __log "Using saved domain: $DOMAIN"
         return
     fi
 
     if [ -z "$HOSTNAME" ]; then
-        HOSTNAME=$(hostname -f 2>/dev/null || hostname)
+        HOSTNAME="$(hostname -f 2>/dev/null || hostname)"
     fi
 
-    if echo "$HOSTNAME" | grep -q '\.'; then
-        if [ -z "$DOMAIN" ]; then
-            DOMAIN=$(echo "$HOSTNAME" | cut -d'.' -f2-)
-        fi
-    else
-        if [ -z "$DOMAIN" ]; then
-            DOMAIN=$HOSTNAME
-        fi
-        warn "No DNS domain detected; using hostname for both host and domain: $HOSTNAME"
-    fi
+    case "$HOSTNAME" in
+        *.*)
+            if [ -z "$DOMAIN" ]; then
+                DOMAIN="${HOSTNAME#*.}"
+            fi
+            ;;
+        *)
+            if [ -z "$DOMAIN" ]; then
+                DOMAIN="$HOSTNAME"
+            fi
+            __warn "No DNS domain detected; using hostname for both host and domain: $HOSTNAME"
+            ;;
+    esac
 
-    log "Using hostname: $HOSTNAME"
-    log "Using domain: $DOMAIN"
+    __log "Using hostname: $HOSTNAME"
+    __log "Using domain: $DOMAIN"
 }
 
-port_in_use() {
-    PORT_TO_CHECK=$1
+__port_in_use() {
+    PORT_TO_CHECK="$1"
 
     if command -v ss >/dev/null 2>&1; then
-        ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$PORT_TO_CHECK$"
-        return $?
+        if ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Eq -- "[:.]${PORT_TO_CHECK}$"; then
+            return 0
+        else
+            return 1
+        fi
     fi
 
     if command -v netstat >/dev/null 2>&1; then
-        netstat -tln 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$PORT_TO_CHECK$"
-        return $?
+        if netstat -tln 2>/dev/null | awk '{print $4}' | grep -Eq -- "[:.]${PORT_TO_CHECK}$"; then
+            return 0
+        else
+            return 1
+        fi
     fi
 
     return 1
 }
 
-find_unused_port() {
-    EXCLUDED_PORT=$1
+__find_unused_port() {
+    EXCLUDED_PORT="${1:-}"
     PORT=64000
 
     while [ "$PORT" -le 64999 ]; do
@@ -225,27 +320,28 @@ find_unused_port() {
             continue
         fi
 
-        if ! port_in_use "$PORT"; then
-            echo "$PORT"
+        if ! __port_in_use "$PORT"; then
+            printf '%s\n' "$PORT"
             return 0
         fi
 
         PORT=$((PORT + 1))
     done
 
-    error "No unused ports found in range 64000-64999"
+    __error "No unused ports found in range 64000-64999"
 }
 
-ensure_ports() {
+__ensure_ports() {
     if [ -z "$AUTHENTIK_PORT" ]; then
-        AUTHENTIK_PORT=$(find_unused_port "")
-        log "Selected Authentik internal port: $AUTHENTIK_PORT"
+        AUTHENTIK_PORT="$(__find_unused_port "")"
+        __log "Selected Authentik internal port: $AUTHENTIK_PORT"
     else
-        log "Using saved Authentik internal port: $AUTHENTIK_PORT"
+        __log "Using saved Authentik internal port: $AUTHENTIK_PORT"
     fi
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-install_host_dependencies() {
+__install_host_dependencies() {
     case "$DISTRO_FAMILY" in
         *"rhel"*|*"fedora"*|*"centos"*)
             if command -v dnf >/dev/null 2>&1; then
@@ -254,34 +350,34 @@ install_host_dependencies() {
                 PKG_MGR="yum"
             fi
 
-            log "Installing host dependencies using $PKG_MGR..."
+            __log "Installing host dependencies using $PKG_MGR..."
             $PKG_MGR install -y nginx openssl curl ca-certificates firewalld policycoreutils policycoreutils-python-utils
             ;;
 
         *"debian"*|*"ubuntu"*)
             export DEBIAN_FRONTEND=noninteractive
-            log "Installing host dependencies using apt..."
+            __log "Installing host dependencies using apt..."
             apt-get update
             apt-get install -y nginx openssl curl ca-certificates
             ;;
 
         *"suse"*)
-            log "Installing host dependencies using zypper..."
+            __log "Installing host dependencies using zypper..."
             zypper --non-interactive refresh
             zypper --non-interactive install nginx openssl curl ca-certificates firewalld
             ;;
 
         *)
-            error "Unsupported distribution family: $DISTRO_FAMILY"
+            __error "Unsupported distribution family: $DISTRO_FAMILY"
             ;;
     esac
 
-    log "Host dependencies installed successfully"
+    __log "Host dependencies installed successfully"
 }
 
-install_docker() {
+__install_docker() {
     if command -v docker >/dev/null 2>&1; then
-        log "Docker is already installed"
+        __log "Docker is already installed"
     else
         case "$DISTRO_FAMILY" in
             *"rhel"*|*"fedora"*|*"centos"*)
@@ -291,7 +387,7 @@ install_docker() {
                     PKG_MGR="yum"
                 fi
 
-                log "Installing Docker packages using $PKG_MGR..."
+                __log "Installing Docker packages using $PKG_MGR..."
                 $PKG_MGR install -y dnf-plugins-core
                 $PKG_MGR config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
                 $PKG_MGR install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
@@ -299,42 +395,42 @@ install_docker() {
 
             *"debian"*|*"ubuntu"*)
                 export DEBIAN_FRONTEND=noninteractive
-                log "Installing Docker packages using apt..."
+                __log "Installing Docker packages using apt..."
                 apt-get update
                 apt-get install -y ca-certificates curl gnupg
                 install -m 0755 -d /etc/apt/keyrings
-                curl -fsSL https://download.docker.com/linux/"$ID"/gpg -o /etc/apt/keyrings/docker.asc
+                curl -q -LSs "https://download.docker.com/linux/$DISTRO/gpg" -o /etc/apt/keyrings/docker.asc
                 chmod a+r /etc/apt/keyrings/docker.asc
                 printf "deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n" \
-                    "$(dpkg --print-architecture)" "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/docker.list
+                    "$(dpkg --print-architecture)" "$DISTRO" "$OS_VERSION_CODENAME" > /etc/apt/sources.list.d/docker.list
                 apt-get update
                 apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
                 ;;
 
             *"suse"*)
-                log "Installing Docker packages using zypper..."
+                __log "Installing Docker packages using zypper..."
                 zypper --non-interactive addrepo https://download.docker.com/linux/sles/docker-ce.repo docker-ce
                 zypper --gpg-auto-import-keys --non-interactive refresh
                 zypper --non-interactive install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
                 ;;
 
             *)
-                error "Unsupported distribution family for Docker installation: $DISTRO_FAMILY"
+                __error "Unsupported distribution family for Docker installation: $DISTRO_FAMILY"
                 ;;
         esac
     fi
 
     if docker info >/dev/null 2>&1; then
-        docker compose version >/dev/null 2>&1 || error "Docker Compose plugin is not available"
-        log "Docker and Docker Compose are ready"
+        docker compose version >/dev/null 2>&1 || __error "Docker Compose plugin is not available"
+        __log "Docker and Docker Compose are ready"
         return
     fi
 
-    if can_use_systemctl; then
+    if __can_use_systemctl; then
         systemctl enable docker
         systemctl start docker
     else
-        warn "systemctl is not usable; starting dockerd directly"
+        __warn "systemctl is not usable; starting dockerd directly"
         mkdir -p /var/log
 
         dockerd >/var/log/dockerd.log 2>&1 &
@@ -368,19 +464,20 @@ install_docker() {
         fi
 
         if [ "$DOCKER_READY" != true ]; then
-            warn "dockerd log follows:"
+            __warn "dockerd log follows:"
             tail -n 100 /var/log/dockerd.log 2>/dev/null || true
-            error "Docker daemon failed to start"
+            __error "Docker daemon failed to start"
         fi
     fi
 
-    docker info >/dev/null 2>&1 || error "Docker is installed but not responding"
-    docker compose version >/dev/null 2>&1 || error "Docker Compose plugin is not available"
+    docker info >/dev/null 2>&1 || __error "Docker is installed but not responding"
+    docker compose version >/dev/null 2>&1 || __error "Docker Compose plugin is not available"
 
-    log "Docker and Docker Compose are ready"
+    __log "Docker and Docker Compose are ready"
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-check_letsencrypt_certs() {
+__check_letsencrypt_certs() {
     LE_LIVE_DIR="/etc/letsencrypt/live"
     CERT_FOUND=false
     CERT_PATH=""
@@ -391,13 +488,13 @@ check_letsencrypt_certs() {
         return 1
     fi
 
-    log "Checking for Let's Encrypt certificates..."
+    __log "Checking for Let's Encrypt certificates..."
 
     CERT_DIRS=""
     CERT_COUNT=0
     for cert_dir in "$LE_LIVE_DIR"/*; do
         if [ -d "$cert_dir" ] && [ -f "$cert_dir/fullchain.pem" ] && [ -f "$cert_dir/privkey.pem" ]; then
-            cert_name=$(basename "$cert_dir")
+            cert_name="${cert_dir##*/}"
             if [ "$cert_name" = "README" ]; then
                 continue
             fi
@@ -407,13 +504,13 @@ check_letsencrypt_certs() {
     done
 
     if [ "$CERT_COUNT" -eq 0 ]; then
-        log "No Let's Encrypt certificates found in $LE_LIVE_DIR"
+        __log "No Let's Encrypt certificates found in $LE_LIVE_DIR"
         return 1
     fi
 
     for cert_dir in $CERT_DIRS; do
         if openssl x509 -in "$cert_dir/fullchain.pem" -noout -checkhost "$HOSTNAME" >/dev/null 2>&1; then
-            MATCHING_CERT_DIR=$cert_dir
+            MATCHING_CERT_DIR="$cert_dir"
             CERT_FOUND=true
             break
         fi
@@ -421,27 +518,27 @@ check_letsencrypt_certs() {
 
     if [ "$CERT_FOUND" != true ]; then
         if [ "$CERT_COUNT" -eq 1 ]; then
-            MATCHING_CERT_DIR=$(echo "$CERT_DIRS" | awk '{print $1}')
+            MATCHING_CERT_DIR="$(printf '%s' "$CERT_DIRS" | awk '{print $1}')"
             CERT_FOUND=true
         else
-            MATCHING_CERT_DIR=$(echo "$CERT_DIRS" | awk '{print $1}')
+            MATCHING_CERT_DIR="$(printf '%s' "$CERT_DIRS" | awk '{print $1}')"
             CERT_FOUND=true
-            warn "Multiple Let's Encrypt certificates found; using $(basename "$MATCHING_CERT_DIR")"
+            __warn "Multiple Let's Encrypt certificates found; using $(printf '%s' "$MATCHING_CERT_DIR" | awk -F/ '{print $NF}')"
         fi
     fi
 
     if [ "$CERT_FOUND" = true ]; then
         CERT_PATH="$MATCHING_CERT_DIR/fullchain.pem"
         KEY_PATH="$MATCHING_CERT_DIR/privkey.pem"
-        log "Using Let's Encrypt certificate: $(basename "$MATCHING_CERT_DIR")"
+        __log "Using Let's Encrypt certificate: ${MATCHING_CERT_DIR##*/}"
         return 0
     fi
 
     return 1
 }
 
-generate_selfsigned_cert() {
-    log "Generating self-signed SSL certificate..."
+__generate_selfsigned_cert() {
+    __log "Generating self-signed SSL certificate..."
 
     CERT_DIR="$AUTHENTIK_ENV_DIR/certs"
     mkdir -p "$CERT_DIR"
@@ -457,24 +554,24 @@ generate_selfsigned_cert() {
     chmod 600 "$KEY_PATH"
     chmod 644 "$CERT_PATH"
 
-    log "Self-signed certificate generated at $CERT_PATH"
+    __log "Self-signed certificate generated at $CERT_PATH"
 }
 
-configure_ssl_certs() {
-    if [ -n "$CERT_PATH" ] && [ -n "$KEY_PATH" ] && [ -f "$CERT_PATH" ] && [ -f "$KEY_PATH" ]; then
-        log "Reusing saved SSL certificate configuration"
+__configure_ssl_certs() {
+    if [ -n "${CERT_PATH:-}" ] && [ -n "${KEY_PATH:-}" ] && [ -f "$CERT_PATH" ] && [ -f "$KEY_PATH" ]; then
+        __log "Reusing saved SSL certificate configuration"
         return
     fi
 
-    if [ -n "$CERT_PATH" ] || [ -n "$KEY_PATH" ]; then
-        if [ ! -f "$CERT_PATH" ] || [ ! -f "$KEY_PATH" ]; then
-            warn "Configured certificate files were not found; auto-detecting or generating replacements"
+    if [ -n "${CERT_PATH:-}" ] || [ -n "${KEY_PATH:-}" ]; then
+        if [ ! -f "${CERT_PATH:-/nonexistent}" ] || [ ! -f "${KEY_PATH:-/nonexistent}" ]; then
+            __warn "Configured certificate files were not found; auto-detecting or generating replacements"
         fi
     fi
 
-    log "Setting up SSL certificate options..."
+    __log "Setting up SSL certificate options..."
 
-    if check_letsencrypt_certs; then
+    if __check_letsencrypt_certs; then
         USE_LETSENCRYPT=true
         USE_SELFSIGNED=false
         return
@@ -482,10 +579,11 @@ configure_ssl_certs() {
 
     USE_LETSENCRYPT=false
     USE_SELFSIGNED=true
-    generate_selfsigned_cert
+    __generate_selfsigned_cert
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-ensure_directories() {
+__ensure_directories() {
     mkdir -p "$AUTHENTIK_DIR" \
         "$AUTHENTIK_DIR/data" \
         "$AUTHENTIK_ACME_DIR/.well-known/acme-challenge" \
@@ -495,7 +593,7 @@ ensure_directories() {
         "$AUTHENTIK_ENV_DIR"
 }
 
-initialize_defaults() {
+__initialize_defaults() {
     : "${PG_DB:=authentik}"
     : "${PG_USER:=authentik}"
     : "${AUTHENTIK_IMAGE:=ghcr.io/goauthentik/server}"
@@ -506,25 +604,26 @@ initialize_defaults() {
     : "${AUTHENTIK_DEFAULT_ORG_NAME:=SSO}"
 
     if [ -z "$PG_PASS" ]; then
-        PG_PASS=$(openssl rand -base64 36 | tr -d '\n')
+        PG_PASS="$(openssl rand -base64 36 | tr -d '\n')"
     fi
 
     if [ -z "$AUTHENTIK_SECRET_KEY" ]; then
-        AUTHENTIK_SECRET_KEY=$(openssl rand -base64 60 | tr -d '\n')
+        AUTHENTIK_SECRET_KEY="$(openssl rand -base64 60 | tr -d '\n')"
     fi
 
     if [ ! -f "$AUTHENTIK_PASSWORD_FILE" ]; then
-        ADMIN_PASSWORD=$(openssl rand -base64 24 | tr -d '\n')
+        ADMIN_PASSWORD="$(openssl rand -base64 24 | tr -d '\n')"
         printf "%s\n" "$ADMIN_PASSWORD" > "$AUTHENTIK_PASSWORD_FILE"
         chmod 600 "$AUTHENTIK_PASSWORD_FILE"
-        log "Generated initial admin password"
+        __log "Generated initial admin password"
     else
-        ADMIN_PASSWORD=$(cat "$AUTHENTIK_PASSWORD_FILE")
-        log "Reusing saved initial admin password"
+        read -r ADMIN_PASSWORD < "$AUTHENTIK_PASSWORD_FILE"
+        __log "Reusing saved initial admin password"
     fi
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-write_default_org_blueprint() {
+__write_default_org_blueprint() {
     cat > "$AUTHENTIK_DEFAULT_ORG_BLUEPRINT" << 'EOF'
 # yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
 version: 1
@@ -545,7 +644,7 @@ entries:
 EOF
 }
 
-write_compose_file() {
+__write_compose_file() {
     cat > "$AUTHENTIK_COMPOSE_FILE" << EOF
 services:
   postgresql:
@@ -567,6 +666,22 @@ services:
     volumes:
       - database:/var/lib/postgresql/data
 
+  redis:
+    container_name: authentik-redis
+    image: docker.io/library/redis:alpine
+    restart: unless-stopped
+    command: --save 60 1 --loglevel warning
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - redis-cli ping | grep PONG
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    volumes:
+      - redis:/var/lib/redis
+
   server:
     container_name: authentik-server
     image: \${AUTHENTIK_IMAGE:-ghcr.io/goauthentik/server}:\${AUTHENTIK_TAG:-2026.2.2}
@@ -576,11 +691,14 @@ services:
     depends_on:
       postgresql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       AUTHENTIK_POSTGRESQL__HOST: postgresql
       AUTHENTIK_POSTGRESQL__NAME: \${PG_DB:-authentik}
       AUTHENTIK_POSTGRESQL__USER: \${PG_USER:-authentik}
       AUTHENTIK_POSTGRESQL__PASSWORD: \${PG_PASS}
+      AUTHENTIK_REDIS__HOST: redis
       AUTHENTIK_SECRET_KEY: \${AUTHENTIK_SECRET_KEY:?secret key required}
       AUTHENTIK_LISTEN__HTTP: \${AUTHENTIK_LISTEN__HTTP:-0.0.0.0:9000}
       AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS: \${AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS}
@@ -619,6 +737,8 @@ services:
     depends_on:
       postgresql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       server:
         condition: service_healthy
     environment:
@@ -626,6 +746,7 @@ services:
       AUTHENTIK_POSTGRESQL__NAME: \${PG_DB:-authentik}
       AUTHENTIK_POSTGRESQL__USER: \${PG_USER:-authentik}
       AUTHENTIK_POSTGRESQL__PASSWORD: \${PG_PASS}
+      AUTHENTIK_REDIS__HOST: redis
       AUTHENTIK_SECRET_KEY: \${AUTHENTIK_SECRET_KEY:?secret key required}
       AUTHENTIK_BOOTSTRAP_PASSWORD: \${AUTHENTIK_BOOTSTRAP_PASSWORD:-}
       AUTHENTIK_BOOTSTRAP_EMAIL: \${AUTHENTIK_BOOTSTRAP_EMAIL}
@@ -657,36 +778,39 @@ services:
 volumes:
   database:
     driver: local
+  redis:
+    driver: local
 EOF
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-compose() {
+__compose() {
     docker compose --project-name authentik --file "$AUTHENTIK_COMPOSE_FILE" --env-file "$AUTHENTIK_ENV_FILE" "$@"
 }
 
-pull_images() {
-    log "Pulling Docker images..."
-    compose pull
+__pull_images() {
+    __log "Pulling Docker images..."
+    __compose pull
 }
 
-wait_for_health() {
-    CONTAINER_NAME=$1
-    EXPECTED_STATUS=$2
-    ATTEMPTS=$3
-    DELAY=$4
+__wait_for_health() {
+    CONTAINER_NAME="$1"
+    EXPECTED_STATUS="$2"
+    ATTEMPTS="$3"
+    DELAY="$4"
     CURRENT_ATTEMPT=1
 
     while [ "$CURRENT_ATTEMPT" -le "$ATTEMPTS" ]; do
-        STATUS=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$CONTAINER_NAME" 2>/dev/null || true)
+        STATUS="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$CONTAINER_NAME" 2>/dev/null || true)"
 
         if [ "$STATUS" = "$EXPECTED_STATUS" ]; then
-            log "$CONTAINER_NAME is $EXPECTED_STATUS"
+            __log "$CONTAINER_NAME is $EXPECTED_STATUS"
             return 0
         fi
 
         if [ "$STATUS" = "unhealthy" ] || [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ]; then
             docker logs --tail 50 "$CONTAINER_NAME" 2>/dev/null || true
-            error "$CONTAINER_NAME became $STATUS"
+            __error "$CONTAINER_NAME became $STATUS"
         fi
 
         sleep "$DELAY"
@@ -694,18 +818,18 @@ wait_for_health() {
     done
 
     docker logs --tail 50 "$CONTAINER_NAME" 2>/dev/null || true
-    error "Timed out waiting for $CONTAINER_NAME to become $EXPECTED_STATUS"
+    __error "Timed out waiting for $CONTAINER_NAME to become $EXPECTED_STATUS"
 }
 
-wait_for_http_ready() {
-    URL=$1
-    ATTEMPTS=$2
-    DELAY=$3
+__wait_for_http_ready() {
+    URL="$1"
+    ATTEMPTS="$2"
+    DELAY="$3"
     CURRENT_ATTEMPT=1
 
     while [ "$CURRENT_ATTEMPT" -le "$ATTEMPTS" ]; do
         if curl -fsS -o /dev/null "$URL"; then
-            log "HTTP readiness check succeeded: $URL"
+            __log "HTTP readiness check succeeded: $URL"
             return 0
         fi
 
@@ -713,21 +837,21 @@ wait_for_http_ready() {
         CURRENT_ATTEMPT=$((CURRENT_ATTEMPT + 1))
     done
 
-    error "Timed out waiting for $URL"
+    __error "Timed out waiting for $URL"
 }
 
-wait_for_default_org() {
+__wait_for_default_org() {
     ATTEMPT=1
-    ORG_NAME_SQL=$(printf "%s" "$AUTHENTIK_DEFAULT_ORG_NAME" | sed "s/'/''/g")
+    ORG_NAME_SQL="$(printf "%s" "$AUTHENTIK_DEFAULT_ORG_NAME" | sed "s/'/''/g")"
 
     while [ "$ATTEMPT" -le 60 ]; do
-        ORG_COUNT=$(compose exec -T postgresql \
+        ORG_COUNT="$(__compose exec -T postgresql \
             psql -U "$PG_USER" -d "$PG_DB" -tAc \
             "SELECT COUNT(*) FROM authentik_core_group WHERE name = '$ORG_NAME_SQL' AND attributes @> '{\"scriptmgr_authentik_default_org\": true}'" \
-            2>/dev/null | tr -d '[:space:]')
+            2>/dev/null | tr -d '[:space:]')" || ORG_COUNT=""
 
         if [ -n "$ORG_COUNT" ] && [ "$ORG_COUNT" -ge 1 ] 2>/dev/null; then
-            log "Default organization group is present"
+            __log "Default organization group is present"
             return 0
         fi
 
@@ -735,30 +859,31 @@ wait_for_default_org() {
         ATTEMPT=$((ATTEMPT + 1))
     done
 
-    error "Timed out waiting for the default organization group to be created"
+    __error "Timed out waiting for the default organization group to be created"
 }
 
-apply_default_org_blueprint() {
-    log "Applying managed default organization blueprint..."
-    compose exec -T worker /lifecycle/ak apply_blueprint /blueprints/scriptmgr-default-org.yaml >/dev/null
+__apply_default_org_blueprint() {
+    __log "Applying managed default organization blueprint..."
+    __compose exec -T worker /lifecycle/ak apply_blueprint /blueprints/scriptmgr-default-org.yaml >/dev/null
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-disable_legacy_services() {
-    if ! can_use_systemctl; then
+__disable_legacy_services() {
+    if ! __can_use_systemctl; then
         return
     fi
 
     for service in authentik-server authentik-worker; do
-        if systemctl list-unit-files | grep -Eq "^${service}(\\.service)?[[:space:]]"; then
-            warn "Disabling legacy systemd service: $service"
+        if systemctl list-unit-files | grep -Eq -- "^${service}(\\.service)?[[:space:]]"; then
+            __warn "Disabling legacy systemd service: $service"
             systemctl disable --now "$service" >/dev/null 2>&1 || true
         fi
     done
 }
 
-select_nginx_config_path() {
-    if [ -n "$NGINX_CONF" ]; then
-        log "Using saved Nginx config path: $NGINX_CONF"
+__select_nginx_config_path() {
+    if [ -n "${NGINX_CONF:-}" ]; then
+        __log "Using saved Nginx config path: $NGINX_CONF"
         return
     fi
 
@@ -767,31 +892,31 @@ select_nginx_config_path() {
 
     if [ -d /etc/nginx/vhosts.d ]; then
         NGINX_CONF="/etc/nginx/vhosts.d/${HOSTNAME}.conf"
-        log "Detected vhosts.d style configuration"
+        __log "Detected vhosts.d style configuration"
     elif [ -d /etc/nginx/sites-available ]; then
         NGINX_CONF="/etc/nginx/sites-available/authentik"
         NGINX_ENABLE_DIR="/etc/nginx/sites-enabled"
         USE_SITES_STYLE=true
-        log "Detected sites-available style configuration"
+        __log "Detected sites-available style configuration"
     elif [ -d /etc/nginx/conf.d ]; then
         NGINX_CONF="/etc/nginx/conf.d/authentik.conf"
-        log "Detected conf.d style configuration"
+        __log "Detected conf.d style configuration"
     else
         NGINX_DIR="/etc/nginx/conf.d"
         mkdir -p "$NGINX_DIR"
         NGINX_CONF="$NGINX_DIR/authentik.conf"
-        log "Using custom path: $NGINX_CONF"
+        __log "Using custom path: $NGINX_CONF"
     fi
 }
 
-configure_nginx() {
-    log "Configuring Nginx as reverse proxy..."
-    select_nginx_config_path
+__configure_nginx() {
+    __log "Configuring Nginx as reverse proxy..."
+    __select_nginx_config_path
 
-    if [ -f "$NGINX_CONF" ] && ! grep -q "Managed by Authentik install.sh" "$NGINX_CONF"; then
+    if [ -f "$NGINX_CONF" ] && ! grep -q -- "Managed by Authentik install.sh" "$NGINX_CONF"; then
         BACKUP_FILE="${NGINX_CONF}.backup.$(date +%s)"
         cp "$NGINX_CONF" "$BACKUP_FILE"
-        log "Backed up existing config to: $BACKUP_FILE"
+        __log "Backed up existing config to: $BACKUP_FILE"
     fi
 
     cat > "$NGINX_CONF" << EOF
@@ -859,34 +984,34 @@ EOF
     if [ "$USE_SITES_STYLE" = true ]; then
         mkdir -p "$NGINX_ENABLE_DIR"
         ln -sf "$NGINX_CONF" "$NGINX_ENABLE_DIR/authentik"
-        log "Enabled Nginx site: authentik"
+        __log "Enabled Nginx site: authentik"
     fi
 
-    nginx -t >/dev/null 2>&1 || error "Nginx configuration test failed"
-    log "Nginx configuration created successfully at $NGINX_CONF"
+    nginx -t >/dev/null 2>&1 || __error "Nginx configuration test failed"
+    __log "Nginx configuration created successfully at $NGINX_CONF"
 }
 
-configure_selinux() {
+__configure_selinux() {
     if ! command -v getenforce >/dev/null 2>&1; then
         return
     fi
 
-    SELINUX_MODE=$(getenforce)
+    SELINUX_MODE="$(getenforce)"
     if [ "$SELINUX_MODE" = "Disabled" ]; then
         return
     fi
 
     if ! command -v setsebool >/dev/null 2>&1; then
-        error "SELinux is enabled but setsebool is not available"
+        __error "SELinux is enabled but setsebool is not available"
     fi
 
     setsebool -P httpd_can_network_connect 1 >/dev/null
-    log "Configured SELinux to allow Nginx proxy connections"
+    __log "Configured SELinux to allow Nginx proxy connections"
 }
 
-configure_firewall() {
+__configure_firewall() {
     if command -v firewall-cmd >/dev/null 2>&1; then
-        if can_use_systemctl; then
+        if __can_use_systemctl; then
             systemctl enable firewalld >/dev/null 2>&1 || true
             systemctl start firewalld >/dev/null 2>&1 || true
         fi
@@ -895,23 +1020,23 @@ configure_firewall() {
             firewall-cmd --permanent --add-service=http >/dev/null
             firewall-cmd --permanent --add-service=https >/dev/null
             firewall-cmd --reload >/dev/null
-            log "Configured firewalld for HTTP and HTTPS"
+            __log "Configured firewalld for HTTP and HTTPS"
             return
         fi
     fi
 
-    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q -- "Status: active"; then
         ufw allow "$NGINX_HTTP_PORT/tcp" >/dev/null
         ufw allow "$NGINX_HTTPS_PORT/tcp" >/dev/null
-        log "Configured UFW for HTTP and HTTPS"
+        __log "Configured UFW for HTTP and HTTPS"
         return
     fi
 
-    warn "No active supported firewall manager detected; ensure TCP ports $NGINX_HTTP_PORT and $NGINX_HTTPS_PORT are reachable"
+    __warn "No active supported firewall manager detected; ensure TCP ports $NGINX_HTTP_PORT and $NGINX_HTTPS_PORT are reachable"
 }
 
-configure_letsencrypt_renewal() {
-    log "Configuring Let's Encrypt certificate renewal integration..."
+__configure_letsencrypt_renewal() {
+    __log "Configuring Let's Encrypt certificate renewal integration..."
 
     RENEWAL_HOOK_DIR="/etc/letsencrypt/renewal-hooks/deploy"
     mkdir -p "$RENEWAL_HOOK_DIR"
@@ -930,138 +1055,170 @@ fi
 EOF
 
     chmod +x "$RENEWAL_HOOK_DIR/authentik-renew.sh"
-    log "Created Let's Encrypt renewal hook at $RENEWAL_HOOK_DIR/authentik-renew.sh"
+    __log "Created Let's Encrypt renewal hook at $RENEWAL_HOOK_DIR/authentik-renew.sh"
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+
+__start_compose_stack() {
+    __log "Validating generated Docker Compose configuration..."
+    __compose config >/dev/null
+
+    __log "Starting PostgreSQL..."
+    __compose up -d postgresql
+    __wait_for_health authentik-postgresql healthy 30 5
+
+    __log "Starting Redis..."
+    __compose up -d redis
+    __wait_for_health authentik-redis healthy 30 5
+
+    __log "Starting Authentik server..."
+    __compose up -d server
+    __wait_for_health authentik-server healthy 90 5
+    __wait_for_http_ready "http://127.0.0.1:$AUTHENTIK_PORT/-/health/ready/" 90 5
+
+    __log "Starting Authentik worker..."
+    __compose up -d worker
+    __wait_for_health authentik-worker healthy 60 5
+    __apply_default_org_blueprint
+    __wait_for_default_org
 }
 
-start_compose_stack() {
-    log "Validating generated Docker Compose configuration..."
-    compose config >/dev/null
-
-    log "Starting PostgreSQL..."
-    compose up -d postgresql
-    wait_for_health authentik-postgresql healthy 30 5
-
-    log "Starting Authentik server..."
-    compose up -d server
-    wait_for_health authentik-server healthy 90 5
-    wait_for_http_ready "http://127.0.0.1:$AUTHENTIK_PORT/-/health/ready/" 90 5
-
-    log "Starting Authentik worker..."
-    compose up -d worker
-    wait_for_health authentik-worker healthy 60 5
-    apply_default_org_blueprint
-    wait_for_default_org
-}
-
-finalize_bootstrap_credentials() {
+__finalize_bootstrap_credentials() {
     if [ -f "$AUTHENTIK_BOOTSTRAP_MARKER" ]; then
         return
     fi
 
     touch "$AUTHENTIK_BOOTSTRAP_MARKER"
     chmod 600 "$AUTHENTIK_BOOTSTRAP_MARKER"
-    persist_compose_env
+    __persist_compose_env
 }
 
-start_nginx() {
-    if can_use_systemctl; then
+__start_nginx() {
+    if __can_use_systemctl; then
         systemctl enable nginx
         systemctl restart nginx
-        systemctl is-active --quiet nginx || error "Nginx failed to start"
+        systemctl is-active --quiet nginx || __error "Nginx failed to start"
     else
         nginx -s reload >/dev/null 2>&1 || nginx
     fi
 
-    log "Nginx started successfully"
+    __log "Nginx started successfully"
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-display_summary() {
-    log "Authentik Installation Summary"
-    echo "=========================="
-    printf "Hostname: %s\n" "$HOSTNAME"
-    printf "Domain: %s\n" "$DOMAIN"
-    printf "Compose Directory: %s\n" "$AUTHENTIK_DIR"
-    printf "Compose File: %s\n" "$AUTHENTIK_COMPOSE_FILE"
-    printf "Compose Env File: %s\n" "$AUTHENTIK_ENV_FILE"
-    printf "Internal Authentik Port: %s\n" "$AUTHENTIK_PORT"
-    printf "Nginx HTTP Port: %s\n" "$NGINX_HTTP_PORT"
-    printf "Nginx HTTPS Port: %s\n" "$NGINX_HTTPS_PORT"
-    printf "Initial Admin Username: akadmin\n"
-    printf "Initial Admin Password File: %s\n" "$AUTHENTIK_PASSWORD_FILE"
-    printf "Default Organization Group: %s\n" "$AUTHENTIK_DEFAULT_ORG_NAME"
-    printf "Database: PostgreSQL (Compose service)\n"
-    printf "Containers: authentik-postgresql, authentik-server, authentik-worker\n"
+__display_summary() {
+    __log "Authentik Installation Summary"
+    printf '==========================\n'
+    printf 'Hostname: %s\n' "$HOSTNAME"
+    printf 'Domain: %s\n' "$DOMAIN"
+    printf 'Compose Directory: %s\n' "$AUTHENTIK_DIR"
+    printf 'Compose File: %s\n' "$AUTHENTIK_COMPOSE_FILE"
+    printf 'Compose Env File: %s\n' "$AUTHENTIK_ENV_FILE"
+    printf 'Internal Authentik Port: %s\n' "$AUTHENTIK_PORT"
+    printf 'Nginx HTTP Port: %s\n' "$NGINX_HTTP_PORT"
+    printf 'Nginx HTTPS Port: %s\n' "$NGINX_HTTPS_PORT"
+    printf 'Initial Admin Username: akadmin\n'
+    printf 'Initial Admin Password File: %s\n' "$AUTHENTIK_PASSWORD_FILE"
+    printf 'Default Organization Group: %s\n' "$AUTHENTIK_DEFAULT_ORG_NAME"
+    printf 'Database: PostgreSQL (Compose service)\n'
+    printf 'Cache: Redis (Compose service)\n'
+    printf 'Containers: authentik-postgresql, authentik-redis, authentik-server, authentik-worker\n'
 
     if [ "$USE_LETSENCRYPT" = true ]; then
-        printf "SSL Certificate: Let's Encrypt\n"
-        printf "Certificate Path: %s\n" "$CERT_PATH"
-        printf "Auto-renewal: Configured\n"
+        printf 'SSL Certificate: Lets Encrypt\n'
+        printf 'Certificate Path: %s\n' "$CERT_PATH"
+        printf 'Auto-renewal: Configured\n'
     elif [ "$USE_SELFSIGNED" = true ]; then
-        printf "SSL Certificate: Self-signed\n"
-        printf "Certificate Path: %s\n" "$CERT_PATH"
+        printf 'SSL Certificate: Self-signed\n'
+        printf 'Certificate Path: %s\n' "$CERT_PATH"
     else
-        printf "SSL Certificate: Manual configuration required\n"
+        printf 'SSL Certificate: Manual configuration required\n'
     fi
 
-    echo "=========================="
-    echo ""
-    echo "Access Authentik:"
-    echo "  Internal readiness: http://127.0.0.1:$AUTHENTIK_PORT/-/health/ready/"
-    echo "  HTTP redirect endpoint: http://$HOSTNAME"
-    echo "  Reverse proxy: https://$HOSTNAME"
-    echo "  Admin UI: https://$HOSTNAME/if/admin/"
-    echo ""
-    echo "Next Steps:"
-    echo "1. Open the initial setup flow and sign in as akadmin using the saved bootstrap password"
-    echo "2. Save or rotate the admin password after first login"
-    echo "3. Point DNS for $HOSTNAME at this server if it is not already in place"
-    echo ""
-    echo "Compose Management:"
-    echo "  docker compose --project-name authentik --file $AUTHENTIK_COMPOSE_FILE --env-file $AUTHENTIK_ENV_FILE ps"
-    echo "  docker compose --project-name authentik --file $AUTHENTIK_COMPOSE_FILE --env-file $AUTHENTIK_ENV_FILE logs -f"
-    echo ""
-    echo "Health Checks:"
-    echo "  curl -fsS http://127.0.0.1:$AUTHENTIK_PORT/-/health/live/"
-    echo "  curl -fsS http://127.0.0.1:$AUTHENTIK_PORT/-/health/ready/"
-    echo "  docker inspect --format '{{.State.Health.Status}}' authentik-server"
-    echo "  docker inspect --format '{{.State.Health.Status}}' authentik-worker"
+    printf '==========================\n'
+    printf '\n'
+    printf 'Access Authentik:\n'
+    printf '  Internal readiness: http://127.0.0.1:%s/-/health/ready/\n' "$AUTHENTIK_PORT"
+    printf '  HTTP redirect endpoint: http://%s\n' "$HOSTNAME"
+    printf '  Reverse proxy: https://%s\n' "$HOSTNAME"
+    printf '  Admin UI: https://%s/if/admin/\n' "$HOSTNAME"
+    printf '\n'
+    printf 'Next Steps:\n'
+    printf '1. Open the initial setup flow and sign in as akadmin using the saved bootstrap password\n'
+    printf '2. Save or rotate the admin password after first login\n'
+    printf '3. Point DNS for %s at this server if it is not already in place\n' "$HOSTNAME"
+    printf '\n'
+    printf 'Compose Management:\n'
+    printf '  docker compose --project-name authentik --file %s --env-file %s ps\n' "$AUTHENTIK_COMPOSE_FILE" "$AUTHENTIK_ENV_FILE"
+    printf '  docker compose --project-name authentik --file %s --env-file %s logs -f\n' "$AUTHENTIK_COMPOSE_FILE" "$AUTHENTIK_ENV_FILE"
+    printf '\n'
+    printf 'Health Checks:\n'
+    printf '  curl -fsS http://127.0.0.1:%s/-/health/live/\n' "$AUTHENTIK_PORT"
+    printf '  curl -fsS http://127.0.0.1:%s/-/health/ready/\n' "$AUTHENTIK_PORT"
+    printf "  docker inspect --format '{{.State.Health.Status}}' authentik-server\n"
+    printf "  docker inspect --format '{{.State.Health.Status}}' authentik-worker\n"
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-main() {
-    log "Starting Authentik installation script"
+__main() {
+    __log "Starting Authentik installation script"
 
-    check_root
-    detect_distro
-    load_install_state
-    load_compose_env
-    detect_domain
-    check_requirements
-    install_host_dependencies
-    install_docker
-    ensure_directories
-    ensure_ports
-    initialize_defaults
-    configure_ssl_certs
-    disable_legacy_services
-    persist_compose_env
-    write_default_org_blueprint
-    write_compose_file
-    pull_images
-    configure_nginx
-    configure_selinux
-    configure_firewall
-    persist_install_state
+    __check_root
+    __detect_distro
+    __load_install_state
+    __load_compose_env
+    __detect_domain
+    __check_requirements
+    __install_host_dependencies
+    __install_docker
+    __ensure_directories
+    __ensure_ports
+    __initialize_defaults
+    __configure_ssl_certs
+    __disable_legacy_services
+    __persist_compose_env
+    __write_default_org_blueprint
+    __write_compose_file
+    __pull_images
+    __configure_nginx
+    __configure_selinux
+    __configure_firewall
+    __persist_install_state
 
     if [ "$USE_LETSENCRYPT" = true ]; then
-        configure_letsencrypt_renewal
+        __configure_letsencrypt_renewal
     fi
 
-    start_compose_stack
-    finalize_bootstrap_credentials
-    start_nginx
-    display_summary
+    __start_compose_stack
+    __finalize_bootstrap_credentials
+    __start_nginx
+    __display_summary
 
-    log "Authentik installation and configuration completed successfully!"
+    __log "Authentik installation and configuration completed successfully!"
 }
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 
-main "$@"
+# Argument parsing — must run before __main so --help/--version never require root
+while getopts ":hv-:" opt; do
+    case "$opt" in
+        h) __help; exit 0 ;;
+        v) __version; exit 0 ;;
+        -)
+            case "$OPTARG" in
+                help)     __help; exit 0 ;;
+                version)  __version; exit 0 ;;
+                debug)    INSTALL_DEBUG=1; set -x ;;
+                no-color) NO_COLOR=1; COLOR_RED=""; COLOR_GREEN=""; COLOR_YELLOW=""; COLOR_RESET="" ;;
+                *) printf 'Unknown option: --%s\n' "$OPTARG" >&2; exit 2 ;;
+            esac ;;
+        *) printf 'Unknown option: -%s\n' "$OPTARG" >&2; exit 2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+_self="${0##*/}"
+case "$0" in
+    *"${_self}") __main "$@" ;;
+esac
+
+# ex: ts=2 sw=2 et filetype=sh
