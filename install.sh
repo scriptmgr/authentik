@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # shellcheck shell=sh
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202605191512-git
+##@Version           :  202605191522-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  MIT or LICENSE.md
@@ -18,13 +18,10 @@
 # @@sudo/root        :  yes
 # @@Template         :  shell/sh
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# shellcheck disable=SC1001,SC1003,SC1090,SC2001,SC2003,SC2016,SC2031,SC2034,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
+# shellcheck disable=SC1001,SC1003,SC1090,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="YYYYMMDDHHMM-git"
+VERSION="202605191522-git"
 APPNAME="${0##*/}"
-RUN_USER="${USER:-root}"
-SET_UID="$(id -u)"
-SCRIPT_SRC_DIR="$(dirname -- "$0")"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 COLOR_RED="$(printf '\033[0;31m')"
 COLOR_GREEN="$(printf '\033[0;32m')"
