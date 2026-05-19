@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # shellcheck shell=sh
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202605191522-git
+##@Version           :  202605191720-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  MIT or LICENSE.md
@@ -10,7 +10,7 @@
 # @@Created          :  Tuesday, May 19, 2026 15:14 EDT
 # @@File             :  install.sh
 # @@Description      :  Self-contained idempotent Authentik installer: Docker Compose stack behind host Nginx
-# @@Changelog        :  Compliance pass: standard header, __ functions, set -eu, Redis service, NO_COLOR, grep --
+# @@Changelog        :  Fix .env world-readable window, worker recreate on re-run, sourcing guard, --help space, compose.yml perms
 # @@TODO             :  None
 # @@Other            :
 # @@Resource         :  https://goauthentik.io/docs/installation/docker-compose
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC1090,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202605191522-git"
+VERSION="202605191720-git"
 APPNAME="${0##*/}"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 COLOR_RED="$(printf '\033[0;31m')"
@@ -93,7 +93,7 @@ __help() {
     printf '  NO_COLOR                          Disable color output\n'
     printf '\nInstall paths:\n'
     printf '  Compose stack:   %s\n' "$AUTHENTIK_DIR"
-    printf '  Persistent state:%s\n' "$AUTHENTIK_ENV_DIR"
+    printf '  Persistent state: %s\n' "$AUTHENTIK_ENV_DIR"
 }
 
 __version() {
@@ -208,7 +208,9 @@ __write_persisted_var() {
 __persist_install_state() {
     mkdir -p "$AUTHENTIK_ENV_DIR"
 
-    : > "$AUTHENTIK_STATE_FILE"
+    # Create/truncate with mode 600 before writing any values — prevents a
+    # world-readable window that would exist if we truncated first then chmod'd.
+    install -m 600 /dev/null "$AUTHENTIK_STATE_FILE"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "HOSTNAME" "$HOSTNAME"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "DOMAIN" "$DOMAIN"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_PORT" "$AUTHENTIK_PORT"
@@ -221,14 +223,14 @@ __persist_install_state() {
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_CONF" "$NGINX_CONF"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "USE_SITES_STYLE" "$USE_SITES_STYLE"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_ENABLE_DIR" "$NGINX_ENABLE_DIR"
-
-    chmod 600 "$AUTHENTIK_STATE_FILE"
 }
 
 __persist_compose_env() {
     mkdir -p "$AUTHENTIK_DIR"
 
-    : > "$AUTHENTIK_ENV_FILE"
+    # Create/truncate with mode 600 before writing any values — prevents a
+    # world-readable window that would exist if we truncated first then chmod'd.
+    install -m 600 /dev/null "$AUTHENTIK_ENV_FILE"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_DB" "$PG_DB"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_USER" "$PG_USER"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "PG_PASS" "$PG_PASS"
@@ -246,13 +248,13 @@ __persist_compose_env() {
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__HTTP" "0.0.0.0:9000"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS" "$AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_EMAIL" "admin@$DOMAIN"
+    # Always persist AUTHENTIK_BOOTSTRAP_PASSWORD so the worker's effective
+    # environment is identical across all runs.  Authentik ignores this var once
+    # the admin account already exists, so leaving it in .env is safe.
+    # Removing it after bootstrap caused Docker Compose to detect an env-var
+    # change and recreate the worker container on every subsequent run.
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_PASSWORD" "$ADMIN_PASSWORD"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DEFAULT_ORG_NAME" "$AUTHENTIK_DEFAULT_ORG_NAME"
-
-    if [ ! -f "$AUTHENTIK_BOOTSTRAP_MARKER" ]; then
-        __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_PASSWORD" "$ADMIN_PASSWORD"
-    fi
-
-    chmod 600 "$AUTHENTIK_ENV_FILE"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -778,6 +780,7 @@ volumes:
   redis:
     driver: local
 EOF
+    chmod 640 "$AUTHENTIK_COMPOSE_FILE"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -1070,12 +1073,15 @@ __start_compose_stack() {
 
     __log "Starting Authentik server..."
     __compose up -d server
-    __wait_for_health authentik-server healthy 90 5
-    __wait_for_http_ready "http://127.0.0.1:$AUTHENTIK_PORT/-/health/ready/" 90 5
+    # Poll HTTP directly — first boot runs all DB migrations and can take 10+ minutes.
+    # Docker's own healthcheck has a 180s start_period before it even begins, making
+    # __wait_for_health unreliable here.  Allow up to 30 minutes (180 x 10s).
+    __wait_for_http_ready "http://127.0.0.1:$AUTHENTIK_PORT/-/health/ready/" 180 10
 
     __log "Starting Authentik worker..."
     __compose up -d worker
-    __wait_for_health authentik-worker healthy 60 5
+    # Worker has no HTTP endpoint; wait up to 10 minutes for Docker health status.
+    __wait_for_health authentik-worker healthy 120 5
     __apply_default_org_blueprint
     __wait_for_default_org
 }
@@ -1087,7 +1093,6 @@ __finalize_bootstrap_credentials() {
 
     touch "$AUTHENTIK_BOOTSTRAP_MARKER"
     chmod 600 "$AUTHENTIK_BOOTSTRAP_MARKER"
-    __persist_compose_env
 }
 
 __start_nginx() {
@@ -1213,9 +1218,19 @@ while getopts ":hv-:" opt; do
 done
 shift $((OPTIND - 1))
 
-_self="${0##*/}"
+# Reject stray positional arguments — this script takes no non-option arguments.
+if [ $# -gt 0 ]; then
+    printf '%s: unexpected argument: %s\n' "$APPNAME" "$1" >&2
+    printf 'Try: %s --help\n' "$APPNAME" >&2
+    exit 2
+fi
+
+# Run when executed directly (./install.sh) but not when dot-sourced (. install.sh).
+# Matching the literal script name avoids the `. install.sh` pitfall where $0 is
+# "sh", "dash", "bash", etc. — all of which would incorrectly satisfy a pattern
+# derived from $0 itself.
 case "$0" in
-    *"${_self}") __main "$@" ;;
+    *install.sh|*install) __main "$@" ;;
 esac
 
 # ex: ts=2 sw=2 et filetype=sh
