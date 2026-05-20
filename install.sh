@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # shellcheck shell=sh
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202605191720-git
+##@Version           :  202605200100-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  MIT or LICENSE.md
@@ -10,7 +10,7 @@
 # @@Created          :  Tuesday, May 19, 2026 15:14 EDT
 # @@File             :  install.sh
 # @@Description      :  Self-contained idempotent Authentik installer: Docker Compose stack behind host Nginx
-# @@Changelog        :  Fix .env world-readable window, worker recreate on re-run, sourcing guard, --help space, compose.yml perms
+# @@Changelog        :  Auto-detect SMTP relay (172.17.0.1 then $DOMAIN, ports 25/465/587); no-reply@ from; SSO Auth System display name
 # @@TODO             :  None
 # @@Other            :
 # @@Resource         :  https://goauthentik.io/docs/installation/docker-compose
@@ -20,7 +20,7 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC1090,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-VERSION="202605191720-git"
+VERSION="202605200100-git"
 APPNAME="${0##*/}"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 COLOR_RED="$(printf '\033[0;31m')"
@@ -68,6 +68,10 @@ AUTHENTIK_TAG="${AUTHENTIK_TAG:-}"
 AUTHENTIK_DEFAULT_ORG_NAME="${AUTHENTIK_DEFAULT_ORG_NAME:-}"
 AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS="${AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS:-}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
+AUTHENTIK_EMAIL__HOST="${AUTHENTIK_EMAIL__HOST:-}"
+AUTHENTIK_EMAIL__PORT="${AUTHENTIK_EMAIL__PORT:-}"
+AUTHENTIK_EMAIL__USE_TLS="${AUTHENTIK_EMAIL__USE_TLS:-false}"
+AUTHENTIK_EMAIL__USE_SSL="${AUTHENTIK_EMAIL__USE_SSL:-false}"
 DISTRO="${DISTRO:-}"
 DISTRO_FAMILY="${DISTRO_FAMILY:-}"
 OS_VERSION_ID="${OS_VERSION_ID:-}"
@@ -223,6 +227,10 @@ __persist_install_state() {
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_CONF" "$NGINX_CONF"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "USE_SITES_STYLE" "$USE_SITES_STYLE"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_ENABLE_DIR" "$NGINX_ENABLE_DIR"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_EMAIL__HOST" "$AUTHENTIK_EMAIL__HOST"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_EMAIL__PORT" "$AUTHENTIK_EMAIL__PORT"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_EMAIL__USE_TLS" "$AUTHENTIK_EMAIL__USE_TLS"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_EMAIL__USE_SSL" "$AUTHENTIK_EMAIL__USE_SSL"
 }
 
 __persist_compose_env() {
@@ -240,11 +248,11 @@ __persist_compose_env() {
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_ERROR_REPORTING__ENABLED" "false"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DISABLE_UPDATE_CHECK" "true"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DISABLE_STARTUP_ANALYTICS" "true"
-    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__HOST" "localhost"
-    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__PORT" "25"
-    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_TLS" "false"
-    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_SSL" "false"
-    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__FROM" "authentik@$DOMAIN"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__HOST" "$AUTHENTIK_EMAIL__HOST"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__PORT" "$AUTHENTIK_EMAIL__PORT"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_TLS" "$AUTHENTIK_EMAIL__USE_TLS"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_SSL" "$AUTHENTIK_EMAIL__USE_SSL"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__FROM" "SSO Auth System <no-reply@$DOMAIN>"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__HTTP" "0.0.0.0:9000"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS" "$AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_EMAIL" "admin@$DOMAIN"
@@ -337,6 +345,56 @@ __ensure_ports() {
     else
         __log "Using saved Authentik internal port: $AUTHENTIK_PORT"
     fi
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+
+# Attempt a brief SMTP connection to HOST:PORT.  Returns 0 if the server
+# accepts the connection and sends an SMTP banner, non-zero otherwise.
+# Port 465 uses implicit TLS (smtps://); all others use plain smtp://.
+# --insecure is intentional: we are probing reachability, not validating certs.
+__probe_smtp_port() {
+    _probe_host="$1"
+    _probe_port="$2"
+
+    case "$_probe_port" in
+        465) _smtp_scheme="smtps" ;;
+        *)   _smtp_scheme="smtp"  ;;
+    esac
+
+    curl -fsS --insecure --connect-timeout 3 --max-time 6 \
+        "${_smtp_scheme}://${_probe_host}:${_probe_port}" >/dev/null 2>&1
+}
+
+__detect_smtp() {
+    # Reuse saved relay from a previous run.
+    if [ -n "${AUTHENTIK_EMAIL__HOST:-}" ]; then
+        __log "Using saved email relay: ${AUTHENTIK_EMAIL__HOST}:${AUTHENTIK_EMAIL__PORT}"
+        return
+    fi
+
+    __log "Auto-detecting SMTP relay..."
+
+    for _smtp_host in "172.17.0.1" "$DOMAIN"; do
+        for _smtp_port in 25 465 587; do
+            if __probe_smtp_port "$_smtp_host" "$_smtp_port"; then
+                AUTHENTIK_EMAIL__HOST="$_smtp_host"
+                AUTHENTIK_EMAIL__PORT="$_smtp_port"
+                case "$_smtp_port" in
+                    465) AUTHENTIK_EMAIL__USE_SSL="true";  AUTHENTIK_EMAIL__USE_TLS="false" ;;
+                    587) AUTHENTIK_EMAIL__USE_TLS="true";  AUTHENTIK_EMAIL__USE_SSL="false" ;;
+                    *)   AUTHENTIK_EMAIL__USE_TLS="false"; AUTHENTIK_EMAIL__USE_SSL="false" ;;
+                esac
+                __log "Found SMTP relay: ${AUTHENTIK_EMAIL__HOST}:${AUTHENTIK_EMAIL__PORT}"
+                return
+            fi
+        done
+    done
+
+    __warn "No reachable SMTP relay found on 172.17.0.1 or $DOMAIN (ports 25/465/587); falling back to localhost:25"
+    AUTHENTIK_EMAIL__HOST="localhost"
+    AUTHENTIK_EMAIL__PORT="25"
+    AUTHENTIK_EMAIL__USE_TLS="false"
+    AUTHENTIK_EMAIL__USE_SSL="false"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -1176,6 +1234,7 @@ __main() {
     __ensure_directories
     __ensure_ports
     __initialize_defaults
+    __detect_smtp
     __configure_ssl_certs
     __disable_legacy_services
     __persist_compose_env
