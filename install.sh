@@ -44,6 +44,9 @@ AUTHENTIK_PASSWORD_FILE="$AUTHENTIK_ENV_DIR/bootstrap-password"
 AUTHENTIK_BOOTSTRAP_MARKER="$AUTHENTIK_ENV_DIR/bootstrap-complete"
 AUTHENTIK_BLUEPRINT_DIR="$AUTHENTIK_DIR/blueprints"
 AUTHENTIK_DEFAULT_ORG_BLUEPRINT="$AUTHENTIK_BLUEPRINT_DIR/scriptmgr-default-org.yaml"
+AUTHENTIK_ADMIN_USER_BLUEPRINT="$AUTHENTIK_BLUEPRINT_DIR/scriptmgr-admin-user.yaml"
+AUTHENTIK_ADMIN_PASSWORD_FILE="$AUTHENTIK_ENV_DIR/admin-password"
+AUTHENTIK_ADMIN_MARKER="$AUTHENTIK_ENV_DIR/admin-user-complete"
 AUTHENTIK_ACME_DIR="$AUTHENTIK_DIR/acme"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Config globals — all initialized to empty; sourced state file or initialize_defaults fills them in
@@ -72,6 +75,9 @@ AUTHENTIK_EMAIL__HOST="${AUTHENTIK_EMAIL__HOST:-}"
 AUTHENTIK_EMAIL__PORT="${AUTHENTIK_EMAIL__PORT:-}"
 AUTHENTIK_EMAIL__USE_TLS="${AUTHENTIK_EMAIL__USE_TLS:-false}"
 AUTHENTIK_EMAIL__USE_SSL="${AUTHENTIK_EMAIL__USE_SSL:-false}"
+AUTHENTIK_ADMIN_USERNAME="${AUTHENTIK_ADMIN_USERNAME:-}"
+AUTHENTIK_ADMIN_PASSWORD="${AUTHENTIK_ADMIN_PASSWORD:-}"
+AUTHENTIK_ADMIN_EMAIL="${AUTHENTIK_ADMIN_EMAIL:-}"
 DISTRO="${DISTRO:-}"
 DISTRO_FAMILY="${DISTRO_FAMILY:-}"
 OS_VERSION_ID="${OS_VERSION_ID:-}"
@@ -231,6 +237,8 @@ __persist_install_state() {
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_EMAIL__PORT" "$AUTHENTIK_EMAIL__PORT"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_EMAIL__USE_TLS" "$AUTHENTIK_EMAIL__USE_TLS"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_EMAIL__USE_SSL" "$AUTHENTIK_EMAIL__USE_SSL"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_ADMIN_USERNAME" "$AUTHENTIK_ADMIN_USERNAME"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_ADMIN_EMAIL" "$AUTHENTIK_ADMIN_EMAIL"
 }
 
 __persist_compose_env() {
@@ -263,6 +271,9 @@ __persist_compose_env() {
     # change and recreate the worker container on every subsequent run.
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_PASSWORD" "$ADMIN_PASSWORD"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_DEFAULT_ORG_NAME" "$AUTHENTIK_DEFAULT_ORG_NAME"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_ADMIN_USERNAME" "$AUTHENTIK_ADMIN_USERNAME"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_ADMIN_PASSWORD" "$AUTHENTIK_ADMIN_PASSWORD"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_ADMIN_EMAIL" "$AUTHENTIK_ADMIN_EMAIL"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -677,6 +688,19 @@ __initialize_defaults() {
         read -r ADMIN_PASSWORD < "$AUTHENTIK_PASSWORD_FILE"
         __log "Reusing saved initial admin password"
     fi
+
+    if [ ! -f "$AUTHENTIK_ADMIN_PASSWORD_FILE" ]; then
+        AUTHENTIK_ADMIN_PASSWORD="$(openssl rand -base64 24 | tr -d '\n')"
+        install -m 600 /dev/null "$AUTHENTIK_ADMIN_PASSWORD_FILE"
+        printf "%s\n" "$AUTHENTIK_ADMIN_PASSWORD" > "$AUTHENTIK_ADMIN_PASSWORD_FILE"
+        __log "Generated admin user password"
+    else
+        read -r AUTHENTIK_ADMIN_PASSWORD < "$AUTHENTIK_ADMIN_PASSWORD_FILE"
+        __log "Reusing saved admin user password"
+    fi
+
+    : "${AUTHENTIK_ADMIN_USERNAME:=administrator}"
+    : "${AUTHENTIK_ADMIN_EMAIL:=${AUTHENTIK_ADMIN_USERNAME}@${DOMAIN}}"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -698,6 +722,27 @@ entries:
           name: !Env [AUTHENTIK_DEFAULT_ORG_NAME, SSO]
           attributes:
               scriptmgr_authentik_default_org: true
+EOF
+}
+
+__write_admin_user_blueprint() {
+    cat > "$AUTHENTIK_ADMIN_USER_BLUEPRINT" << 'EOF'
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+version: 1
+metadata:
+    name: scriptmgr-admin-user
+    labels:
+        blueprints.goauthentik.io/description: "Admin user created by install.sh — applied once, not auto-instantiated"
+entries:
+    - model: authentik_core.user
+      identifiers:
+          username: !Env [AUTHENTIK_ADMIN_USERNAME, administrator]
+      attrs:
+          name: !Env [AUTHENTIK_ADMIN_USERNAME, administrator]
+          email: !Env [AUTHENTIK_ADMIN_EMAIL, "administrator@localhost"]
+          is_active: true
+          is_superuser: true
+          password: !Env [AUTHENTIK_ADMIN_PASSWORD, ""]
 EOF
 }
 
@@ -808,6 +853,9 @@ services:
       AUTHENTIK_BOOTSTRAP_PASSWORD: \${AUTHENTIK_BOOTSTRAP_PASSWORD:-}
       AUTHENTIK_BOOTSTRAP_EMAIL: \${AUTHENTIK_BOOTSTRAP_EMAIL}
       AUTHENTIK_DEFAULT_ORG_NAME: \${AUTHENTIK_DEFAULT_ORG_NAME:-SSO}
+      AUTHENTIK_ADMIN_USERNAME: \${AUTHENTIK_ADMIN_USERNAME:-administrator}
+      AUTHENTIK_ADMIN_PASSWORD: \${AUTHENTIK_ADMIN_PASSWORD:-}
+      AUTHENTIK_ADMIN_EMAIL: \${AUTHENTIK_ADMIN_EMAIL:-}
       AUTHENTIK_EMAIL__HOST: \${AUTHENTIK_EMAIL__HOST:-localhost}
       AUTHENTIK_EMAIL__PORT: \${AUTHENTIK_EMAIL__PORT:-25}
       AUTHENTIK_EMAIL__USE_TLS: \${AUTHENTIK_EMAIL__USE_TLS:-false}
@@ -923,6 +971,17 @@ __wait_for_default_org() {
 __apply_default_org_blueprint() {
     __log "Applying managed default organization blueprint..."
     __compose exec -T worker /lifecycle/ak apply_blueprint /blueprints/scriptmgr-default-org.yaml >/dev/null
+}
+
+__bootstrap_admin_user() {
+    if [ -f "$AUTHENTIK_ADMIN_MARKER" ]; then
+        __log "Admin user already provisioned; skipping"
+        return
+    fi
+    __log "Provisioning admin user '$AUTHENTIK_ADMIN_USERNAME' via blueprint..."
+    __compose exec -T worker /lifecycle/ak apply_blueprint /blueprints/scriptmgr-admin-user.yaml
+    install -m 600 /dev/null "$AUTHENTIK_ADMIN_MARKER"
+    __log "Admin user '$AUTHENTIK_ADMIN_USERNAME' provisioned"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -1142,6 +1201,7 @@ __start_compose_stack() {
     __wait_for_health authentik-worker healthy 120 5
     __apply_default_org_blueprint
     __wait_for_default_org
+    __bootstrap_admin_user
 }
 
 __finalize_bootstrap_credentials() {
@@ -1177,8 +1237,11 @@ __display_summary() {
     printf 'Internal Authentik Port: %s\n' "$AUTHENTIK_PORT"
     printf 'Nginx HTTP Port: %s\n' "$NGINX_HTTP_PORT"
     printf 'Nginx HTTPS Port: %s\n' "$NGINX_HTTPS_PORT"
-    printf 'Initial Admin Username: akadmin\n'
-    printf 'Initial Admin Password File: %s\n' "$AUTHENTIK_PASSWORD_FILE"
+    printf 'Bootstrap Account Username: akadmin\n'
+    printf 'Bootstrap Account Password File: %s\n' "$AUTHENTIK_PASSWORD_FILE"
+    printf 'Admin Username: %s\n' "$AUTHENTIK_ADMIN_USERNAME"
+    printf 'Admin Password File: %s\n' "$AUTHENTIK_ADMIN_PASSWORD_FILE"
+    printf 'Admin Email: %s\n' "$AUTHENTIK_ADMIN_EMAIL"
     printf 'Default Organization Group: %s\n' "$AUTHENTIK_DEFAULT_ORG_NAME"
     printf 'Database: PostgreSQL (Compose service)\n'
     printf 'Cache: Redis (Compose service)\n'
@@ -1204,8 +1267,8 @@ __display_summary() {
     printf '  Admin UI: https://%s/if/admin/\n' "$HOSTNAME"
     printf '\n'
     printf 'Next Steps:\n'
-    printf '1. Open the initial setup flow and sign in as akadmin using the saved bootstrap password\n'
-    printf '2. Save or rotate the admin password after first login\n'
+    printf '1. Sign in as %s using the password saved in %s\n' "$AUTHENTIK_ADMIN_USERNAME" "$AUTHENTIK_ADMIN_PASSWORD_FILE"
+    printf '2. The akadmin bootstrap account password is in %s — rotate or disable it after first login\n' "$AUTHENTIK_PASSWORD_FILE"
     printf '3. Point DNS for %s at this server if it is not already in place\n' "$HOSTNAME"
     printf '\n'
     printf 'Compose Management:\n'
@@ -1239,6 +1302,7 @@ __main() {
     __disable_legacy_services
     __persist_compose_env
     __write_default_org_blueprint
+    __write_admin_user_blueprint
     __write_compose_file
     __pull_images
     __configure_nginx
