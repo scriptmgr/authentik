@@ -52,6 +52,7 @@ AUTHENTIK_ACME_DIR="$AUTHENTIK_DIR/acme"
 # Config globals — all initialized to empty; sourced state file or initialize_defaults fills them in
 HOSTNAME="${HOSTNAME:-}"
 DOMAIN="${DOMAIN:-}"
+AUTHENTIK_FQDN="${AUTHENTIK_FQDN:-}"
 AUTHENTIK_PORT="${AUTHENTIK_PORT:-}"
 NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-}"
 NGINX_HTTPS_PORT="${NGINX_HTTPS_PORT:-}"
@@ -223,6 +224,7 @@ __persist_install_state() {
     install -m 600 /dev/null "$AUTHENTIK_STATE_FILE"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "HOSTNAME" "$HOSTNAME"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "DOMAIN" "$DOMAIN"
+    __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_FQDN" "$AUTHENTIK_FQDN"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "AUTHENTIK_PORT" "$AUTHENTIK_PORT"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_HTTP_PORT" "$NGINX_HTTP_PORT"
     __write_persisted_var "$AUTHENTIK_STATE_FILE" "NGINX_HTTPS_PORT" "$NGINX_HTTPS_PORT"
@@ -260,10 +262,10 @@ __persist_compose_env() {
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__PORT" "$AUTHENTIK_EMAIL__PORT"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_TLS" "$AUTHENTIK_EMAIL__USE_TLS"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__USE_SSL" "$AUTHENTIK_EMAIL__USE_SSL"
-    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__FROM" "SSO Auth System <no-reply@$DOMAIN>"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_EMAIL__FROM" "SSO Auth System <no-reply@$AUTHENTIK_FQDN>"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__HTTP" "0.0.0.0:9000"
     __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS" "$AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS"
-    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_EMAIL" "administrator@$DOMAIN"
+    __write_persisted_var "$AUTHENTIK_ENV_FILE" "AUTHENTIK_BOOTSTRAP_EMAIL" "administrator@$AUTHENTIK_FQDN"
     # Always persist AUTHENTIK_BOOTSTRAP_PASSWORD so the worker's effective
     # environment is identical across all runs.  Authentik ignores this var once
     # the admin account already exists, so leaving it in .env is safe.
@@ -285,22 +287,35 @@ __detect_domain() {
     fi
 
     if [ -z "$HOSTNAME" ]; then
-        HOSTNAME="$(hostname -f 2>/dev/null || hostname)"
+        HOSTNAME="$(hostname -f 2>/dev/null || hostname 2>/dev/null || printf 'localhost')"
     fi
 
-    case "$HOSTNAME" in
-        *.*)
-            if [ -z "$DOMAIN" ]; then
-                DOMAIN="${HOSTNAME#*.}"
-            fi
-            ;;
-        *)
-            if [ -z "$DOMAIN" ]; then
-                DOMAIN="$HOSTNAME"
-            fi
-            __warn "No DNS domain detected; using hostname for both host and domain: $HOSTNAME"
-            ;;
-    esac
+    if [ -z "$DOMAIN" ]; then
+        # Try hostname -d first; some systems return "(none)" — treat that as empty
+        _detected_domain="$(hostname -d 2>/dev/null || true)"
+        case "$_detected_domain" in
+            ''|'(none)') _detected_domain="" ;;
+        esac
+
+        # Accept only values that look like a real domain (contain at least one dot)
+        case "$_detected_domain" in
+            *.*)
+                DOMAIN="$_detected_domain"
+                ;;
+            *)
+                # Fall back: strip first label from the FQDN
+                case "$HOSTNAME" in
+                    *.*)
+                        DOMAIN="${HOSTNAME#*.}"
+                        ;;
+                    *)
+                        DOMAIN="$HOSTNAME"
+                        __warn "No DNS domain detected; using hostname as domain: $HOSTNAME"
+                        ;;
+                esac
+                ;;
+        esac
+    fi
 
     __log "Using hostname: $HOSTNAME"
     __log "Using domain: $DOMAIN"
@@ -329,24 +344,27 @@ __port_in_use() {
 }
 
 __find_unused_port() {
-    EXCLUDED_PORT="${1:-}"
-    PORT=64000
+    _fp_excluded="${1:-}"
+    _fp_attempts=0
 
-    while [ "$PORT" -le 64999 ]; do
-        if [ -n "$EXCLUDED_PORT" ] && [ "$PORT" -eq "$EXCLUDED_PORT" ]; then
-            PORT=$((PORT + 1))
+    while [ "$_fp_attempts" -lt 100 ]; do
+        _fp_rand="$(od -An -N2 -tu2 /dev/urandom | tr -d ' \t\n')"
+        _fp_port=$(( 64000 + _fp_rand % 1000 ))
+
+        if [ -n "$_fp_excluded" ] && [ "$_fp_port" -eq "$_fp_excluded" ]; then
+            _fp_attempts=$(( _fp_attempts + 1 ))
             continue
         fi
 
-        if ! __port_in_use "$PORT"; then
-            printf '%s\n' "$PORT"
+        if ! __port_in_use "$_fp_port"; then
+            printf '%s\n' "$_fp_port"
             return 0
         fi
 
-        PORT=$((PORT + 1))
+        _fp_attempts=$(( _fp_attempts + 1 ))
     done
 
-    __error "No unused ports found in range 64000-64999"
+    __error "No unused port found in range 64000-64999 after 100 attempts"
 }
 
 __ensure_ports() {
@@ -699,8 +717,9 @@ __initialize_defaults() {
         __log "Reusing saved admin user password"
     fi
 
+    : "${AUTHENTIK_FQDN:=${DOMAIN:-$HOSTNAME}}"
     : "${AUTHENTIK_ADMIN_USERNAME:=administrator}"
-    : "${AUTHENTIK_ADMIN_EMAIL:=${AUTHENTIK_ADMIN_USERNAME}@${DOMAIN}}"
+    : "${AUTHENTIK_ADMIN_EMAIL:=${AUTHENTIK_ADMIN_USERNAME}@${AUTHENTIK_FQDN}}"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -813,7 +832,7 @@ services:
       AUTHENTIK_EMAIL__USE_SSL: \${AUTHENTIK_EMAIL__USE_SSL:-false}
       AUTHENTIK_EMAIL__FROM: \${AUTHENTIK_EMAIL__FROM}
     ports:
-      - "127.0.0.1:$AUTHENTIK_PORT:9000"
+      - "172.17.0.1:$AUTHENTIK_PORT:9000"
     healthcheck:
       test:
         - CMD
@@ -1039,7 +1058,7 @@ __configure_nginx() {
     cat > "$NGINX_CONF" << EOF
 # Managed by Authentik install.sh
 upstream authentik {
-    server 127.0.0.1:$AUTHENTIK_PORT;
+    server 172.17.0.1:$AUTHENTIK_PORT;
     keepalive 10;
 }
 
@@ -1050,7 +1069,7 @@ map \$http_upgrade \$connection_upgrade_keepalive {
 
 server {
     listen $NGINX_HTTP_PORT;
-    server_name $HOSTNAME;
+    server_name $AUTHENTIK_FQDN;
 
     location ^~ /.well-known/acme-challenge/ {
         root $AUTHENTIK_ACME_DIR;
@@ -1065,7 +1084,7 @@ server {
 
 server {
     listen $NGINX_HTTPS_PORT ssl http2;
-    server_name $HOSTNAME;
+    server_name $AUTHENTIK_FQDN;
 
     ssl_certificate $CERT_PATH;
     ssl_certificate_key $KEY_PATH;
@@ -1193,7 +1212,7 @@ __start_compose_stack() {
     # Poll HTTP directly — first boot runs all DB migrations and can take 10+ minutes.
     # Docker's own healthcheck has a 180s start_period before it even begins, making
     # __wait_for_health unreliable here.  Allow up to 30 minutes (180 x 10s).
-    __wait_for_http_ready "http://127.0.0.1:$AUTHENTIK_PORT/-/health/ready/" 180 10
+    __wait_for_http_ready "http://172.17.0.1:$AUTHENTIK_PORT/-/health/ready/" 180 10
 
     __log "Starting Authentik worker..."
     __compose up -d worker
@@ -1231,6 +1250,7 @@ __display_summary() {
     printf '==========================\n'
     printf 'Hostname: %s\n' "$HOSTNAME"
     printf 'Domain: %s\n' "$DOMAIN"
+    printf 'Authentik FQDN: %s\n' "$AUTHENTIK_FQDN"
     printf 'Compose Directory: %s\n' "$AUTHENTIK_DIR"
     printf 'Compose File: %s\n' "$AUTHENTIK_COMPOSE_FILE"
     printf 'Compose Env File: %s\n' "$AUTHENTIK_ENV_FILE"
@@ -1261,23 +1281,23 @@ __display_summary() {
     printf '==========================\n'
     printf '\n'
     printf 'Access Authentik:\n'
-    printf '  Internal readiness: http://127.0.0.1:%s/-/health/ready/\n' "$AUTHENTIK_PORT"
-    printf '  HTTP redirect endpoint: http://%s\n' "$HOSTNAME"
-    printf '  Reverse proxy: https://%s\n' "$HOSTNAME"
-    printf '  Admin UI: https://%s/if/admin/\n' "$HOSTNAME"
+    printf '  Internal readiness: http://172.17.0.1:%s/-/health/ready/\n' "$AUTHENTIK_PORT"
+    printf '  HTTP redirect endpoint: http://%s\n' "$AUTHENTIK_FQDN"
+    printf '  Reverse proxy: https://%s\n' "$AUTHENTIK_FQDN"
+    printf '  Admin UI: https://%s/if/admin/\n' "$AUTHENTIK_FQDN"
     printf '\n'
     printf 'Next Steps:\n'
     printf '1. Sign in as %s using the password saved in %s\n' "$AUTHENTIK_ADMIN_USERNAME" "$AUTHENTIK_ADMIN_PASSWORD_FILE"
     printf '2. The akadmin bootstrap account password is in %s — rotate or disable it after first login\n' "$AUTHENTIK_PASSWORD_FILE"
-    printf '3. Point DNS for %s at this server if it is not already in place\n' "$HOSTNAME"
+    printf '3. Point DNS for %s at this server if it is not already in place\n' "$AUTHENTIK_FQDN"
     printf '\n'
     printf 'Compose Management:\n'
     printf '  docker compose --project-name authentik --file %s --env-file %s ps\n' "$AUTHENTIK_COMPOSE_FILE" "$AUTHENTIK_ENV_FILE"
     printf '  docker compose --project-name authentik --file %s --env-file %s logs -f\n' "$AUTHENTIK_COMPOSE_FILE" "$AUTHENTIK_ENV_FILE"
     printf '\n'
     printf 'Health Checks:\n'
-    printf '  curl -fsS http://127.0.0.1:%s/-/health/live/\n' "$AUTHENTIK_PORT"
-    printf '  curl -fsS http://127.0.0.1:%s/-/health/ready/\n' "$AUTHENTIK_PORT"
+    printf '  curl -fsS http://172.17.0.1:%s/-/health/live/\n' "$AUTHENTIK_PORT"
+    printf '  curl -fsS http://172.17.0.1:%s/-/health/ready/\n' "$AUTHENTIK_PORT"
     printf "  docker inspect --format '{{.State.Health.Status}}' authentik-server\n"
     printf "  docker inspect --format '{{.State.Health.Status}}' authentik-worker\n"
 }
