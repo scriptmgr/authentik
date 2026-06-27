@@ -1153,18 +1153,31 @@ __configure_firewall() {
         fi
 
         if firewall-cmd --state >/dev/null 2>&1; then
+            firewall-cmd --permanent --add-service=ssh >/dev/null
             firewall-cmd --permanent --add-service=http >/dev/null
             firewall-cmd --permanent --add-service=https >/dev/null
+            # Mosh server uses UDP 60000-61000 for encrypted remote terminal sessions
+            firewall-cmd --permanent --add-port=60000-61000/udp >/dev/null
+            # Allow ICMP ping for monitoring
+            firewall-cmd --permanent --remove-icmp-block=echo-request >/dev/null 2>&1 || true
+            firewall-cmd --permanent --remove-icmp-block=echo-reply >/dev/null 2>&1 || true
             firewall-cmd --reload >/dev/null
-            __log "Configured firewalld for HTTP and HTTPS"
+            __log "Configured firewalld for SSH, HTTP, HTTPS, mosh, and ICMP"
             return
         fi
     fi
 
     if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q -- "Status: active"; then
+        ufw allow 22/tcp >/dev/null
         ufw allow "$NGINX_HTTP_PORT/tcp" >/dev/null
         ufw allow "$NGINX_HTTPS_PORT/tcp" >/dev/null
-        __log "Configured UFW for HTTP and HTTPS"
+        # Mosh server uses UDP 60000-61000 for encrypted remote terminal sessions
+        ufw allow 60000:61000/udp >/dev/null
+        # Allow ICMP ping — inject into before.rules if not already present
+        if [ -f /etc/ufw/before.rules ] && ! grep -q "# ICMP ping allow" /etc/ufw/before.rules 2>/dev/null; then
+            sed -i '/^COMMIT$/i # ICMP ping allow\n-A ufw-before-input -p icmp --icmp-type echo-request -j ACCEPT\n-A ufw-before-input -p icmp --icmp-type echo-reply -j ACCEPT' /etc/ufw/before.rules 2>/dev/null || true
+        fi
+        __log "Configured UFW for SSH, HTTP, HTTPS, mosh, and ICMP"
         return
     fi
 
