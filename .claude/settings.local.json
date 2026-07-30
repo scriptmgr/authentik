@@ -1,9 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(shellcheck -s sh install.sh)",
-      "Bash(shellcheck -s sh /root/Projects/github/scriptmgr/authentik/install.sh)",
-      "Read(//tmp/**)"
-    ]
-  }
-}
